@@ -4,7 +4,7 @@ from sortedcontainers import SortedDict
 from datetime import datetime
 from decimal import Decimal
 
-ROW_SIZE = 500   # полезная длина записи в символах
+ROW_SIZE = 500   # длина строки в символах
 STRIDE = ROW_SIZE + 1  # + \n
 
 
@@ -22,12 +22,12 @@ class CarService:
             root_directory_path, "sales_index.txt")
         os.makedirs(root_directory_path, exist_ok=True)
         # Индексы в памяти: SortedDict[ключ] = номер строки. Файлы маленькие,
-        # грузим их целиком — как и положено индексу.
+        # грузим их целиком.
         self.cars_index = self._load_index(self.cars_index_path)
         self.models_index = self._load_index(self.models_index_path)
         self.sales_index = self._load_index(self.sales_index_path)
 
-    # ---------- приватные помощники ----------
+    # ---------- защищённые методы ----------
 
     @staticmethod
     def _load_index(path: str) -> SortedDict:
@@ -90,7 +90,7 @@ class CarService:
             f.write(payload + "\n")
 
     def _parse_car(self, raw: str) -> Car:
-        # rstrip обязателен: срезает набивку до 500 символов
+        # rstrip обрезает лишние пробелы
         fields = raw.rstrip().split(";")
         return Car(
             vin=fields[0],
@@ -228,7 +228,7 @@ class CarService:
         if car.status == CarStatus.sold:
             for _, line in self._iter_rows(self.sales_path):
                 if not line.strip():
-                    continue  # затёртые (отменённые) продажи пропускаем
+                    continue
                 sale = self._parse_sale(line)
                 if sale.car_vin == vin:
                     # если продаж несколько — берём самую позднюю
@@ -250,7 +250,24 @@ class CarService:
 
     # Задание 5. Обновление ключевого поля
     def update_vin(self, vin: str, new_vin: str) -> Car:
-        raise NotImplementedError
+        # Шаг 1. Читаем автомобиль: индекс -> номер строки -> запись.
+        if vin not in self.cars_index:
+            raise ValueError(f"Автомобиль с VIN {vin!r} не найден")
+        line_number = self.cars_index[vin]
+        car = self._parse_car(self._read_row(self.cars_path, line_number))
+
+        # Шаг 2. Обновляем VIN-код в объекте.
+        car.vin = new_vin
+
+        # Шаг 3. Записываем данные на то же место в cars.txt.
+        self._write_row_at(self.cars_path, line_number, self._format_car(car))
+
+        # Шаг 4. Перестраиваем индекс: старый ключ убрать, новый добавить.
+        del self.cars_index[vin]
+        self.cars_index[new_vin] = line_number
+        # SortedDict сам держит порядок по ключу, поэтому доп. сортировка не нужна.
+        self._save_index(self.cars_index_path, self.cars_index)
+        return car
 
     # Задание 6. Удаление продажи
     def revert_sale(self, sales_number: str) -> Car:
