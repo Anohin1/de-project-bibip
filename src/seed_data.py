@@ -35,3 +35,6 @@ for car in cars:
     service.add_car(car)
 
 print("Готово: 5 моделей и 11 машин записаны в", service.root_directory_path)
+
+available = service.get_cars(CarStatus.available)
+print(len(available))

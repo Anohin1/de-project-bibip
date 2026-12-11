@@ -18,7 +18,8 @@ class CarService:
         self.models_index_path = os.path.join(
             root_directory_path, "models_index.txt")
         self.sales_path = os.path.join(root_directory_path, "sales.txt")
-        self.sales_index_path = os.path.join(root_directory_path, "sales_index.txt")
+        self.sales_index_path = os.path.join(
+            root_directory_path, "sales_index.txt")
         os.makedirs(root_directory_path, exist_ok=True)
         # Индексы в памяти: SortedDict[ключ] = номер строки. Файлы маленькие,
         # грузим их целиком — как и положено индексу.
@@ -89,7 +90,8 @@ class CarService:
             f.write(payload + "\n")
 
     def _parse_car(self, raw: str) -> Car:
-        fields = raw.rstrip().split(";")   # rstrip обязателен: срезает набивку до 500 символов
+        # rstrip обязателен: срезает набивку до 500 символов
+        fields = raw.rstrip().split(";")
         return Car(
             vin=fields[0],
             model=int(fields[1]),
@@ -106,6 +108,33 @@ class CarService:
             car.date_start.isoformat(),
             str(car.status),
         ])
+
+    def _iter_rows(self, path: str):
+        """Итератор по строкам файла: (номер строки, строка целиком)."""
+        if not os.path.exists(path):
+            return
+        with open(path, "r", encoding="utf-8") as f:
+            for line_number, line in enumerate(f):
+                yield line_number, line
+
+    def _parse_model(self, raw: str) -> Model:
+        """Строка из models.txt -> объект Model."""
+        fields = raw.rstrip().split(";")
+        return Model(
+            id=int(fields[0]),
+            name=fields[1],
+            brand=fields[2],
+        )
+
+    def _parse_sale(self, raw: str) -> Sale:
+        """Строка из sales.txt -> объект Sale."""
+        fields = raw.rstrip().split(";")
+        return Sale(
+            sales_number=fields[0],
+            car_vin=fields[1],
+            cost=Decimal(fields[2]),
+            sales_date=datetime.fromisoformat(fields[3]),
+        )
 
     # Задание 1. Сохранение автомобилей и моделей
 
@@ -161,17 +190,63 @@ class CarService:
         car.status = CarStatus.sold
 
         # Шаг 4. Перезаписываем строку машины в cars.txt на той же позиции.
-        self._write_row_at(self.cars_path, car_line_number, self._format_car(car))
+        self._write_row_at(self.cars_path, car_line_number,
+                           self._format_car(car))
         return car
 
     # Задание 3. Доступные к продаже
-
     def get_cars(self, status: CarStatus) -> list[Car]:
-        raise NotImplementedError
+        result: list[Car] = []
+        for _, line in self._iter_rows(self.cars_path):
+            if not line.strip():
+                continue
+            car = self._parse_car(line)
+            if car.status == status:
+                result.append(car)
+        return result
 
-    # Задание 4. Детальная информация
+    # Задание 4. Вывод детальной информации
     def get_car_info(self, vin: str) -> CarFullInfo | None:
-        raise NotImplementedError
+        # Шаг 1. Читаем автомобиль: индекс -> номер строки -> запись из cars.txt.
+        if vin not in self.cars_index:
+            return None
+        car = self._parse_car(
+            self._read_row(self.cars_path, self.cars_index[vin])
+        )
+
+        # Шаг 2. Джойн со справочником моделей: model -> models_index -> models.txt.
+        model = None
+        if str(car.model) in self.models_index:
+            model = self._parse_model(
+                self._read_row(self.models_path,
+                               self.models_index[str(car.model)])
+            )
+
+        # Шаг 3. Джойн с продажами — только если машина продана.
+        sales_date = None
+        sales_cost = None
+        if car.status == CarStatus.sold:
+            for _, line in self._iter_rows(self.sales_path):
+                if not line.strip():
+                    continue  # затёртые (отменённые) продажи пропускаем
+                sale = self._parse_sale(line)
+                if sale.car_vin == vin:
+                    # если продаж несколько — берём самую позднюю
+                    if sales_date is None or sale.sales_date > sales_date:
+                        sales_date = sale.sales_date
+                        sales_cost = sale.cost
+
+        # Шаг 4. Собираем результат из трёх сущностей.
+        return CarFullInfo(
+            vin=car.vin,
+            car_model_name=model.name if model else "",
+            car_model_brand=model.brand if model else "",
+            price=car.price,
+            date_start=car.date_start,
+            status=car.status,
+            sales_date=sales_date,
+            sales_cost=sales_cost,
+        )
 
     # Задание 5. Обновление ключевого поля
     def update_vin(self, vin: str, new_vin: str) -> Car:
