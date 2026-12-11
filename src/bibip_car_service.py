@@ -1,7 +1,8 @@
 import os
 from models import Car, CarFullInfo, CarStatus, Model, ModelSaleStats, Sale
 from sortedcontainers import SortedDict
-
+from datetime import datetime
+from decimal import Decimal
 
 ROW_SIZE = 500   # полезная длина записи в символах
 STRIDE = ROW_SIZE + 1  # + \n
@@ -11,21 +12,26 @@ class CarService:
     def __init__(self, root_directory_path: str) -> None:
         self.root_directory_path = root_directory_path
         self.cars_path = os.path.join(root_directory_path, "cars.txt")
-        self.cars_index_path = os.path.join(root_directory_path, "cars_index.txt")
+        self.cars_index_path = os.path.join(
+            root_directory_path, "cars_index.txt")
         self.models_path = os.path.join(root_directory_path, "models.txt")
-        self.models_index_path = os.path.join(root_directory_path, "models_index.txt")
+        self.models_index_path = os.path.join(
+            root_directory_path, "models_index.txt")
+        self.sales_path = os.path.join(root_directory_path, "sales.txt")
+        self.sales_index_path = os.path.join(root_directory_path, "sales_index.txt")
         os.makedirs(root_directory_path, exist_ok=True)
         # Индексы в памяти: SortedDict[ключ] = номер строки. Файлы маленькие,
         # грузим их целиком — как и положено индексу.
         self.cars_index = self._load_index(self.cars_index_path)
         self.models_index = self._load_index(self.models_index_path)
+        self.sales_index = self._load_index(self.sales_index_path)
 
     # ---------- приватные помощники ----------
 
     @staticmethod
     def _load_index(path: str) -> SortedDict:
         """Строки 'ключ;номер_строки' -> SortedDict (отсортирован по ключу)."""
-        index = SortedDict()
+        index: SortedDict[str, int] = SortedDict()
         if not os.path.exists(path):
             return index
         with open(path, "r", encoding="utf-8") as f:
@@ -55,22 +61,61 @@ class CarService:
     def _append_index(self, index: SortedDict, path: str, key: str, line_number: int) -> None:
         if key in index:
             raise ValueError(f"Запись с ключом {key!r} уже существует")
-        index[key] = line_number  # SortedDict сам вставит в отсортированную позицию
+        # SortedDict сам вставит в отсортированную позицию
+        index[key] = line_number
         self._save_index(path, index)
 
     @staticmethod
     def _format_price(price) -> str:
-        # Decimal -> строка с точкой: '2276,65' -> '2276.65'
+        # Decimal -> строка с точкой: '2276, 65' -> '2276.65'
+        # самое важное это убрать пробел, ну и "," на "." поменять - для преобразования типов
         return str(price).replace(" ", "").replace(",", ".")
 
-    
+    @staticmethod
+    def _read_row(path: str, line_number: int) -> str:
+        """Читает одну запись фиксированной длины по номеру строки."""
+        with open(path, "r", encoding="utf-8") as f:
+            f.seek(line_number * STRIDE)
+            return f.read(ROW_SIZE)
+
+    @staticmethod
+    def _write_row_at(path: str, line_number: int, row: str) -> None:
+        """Перезаписывает существующую запись на её месте в файле."""
+        payload = row.ljust(ROW_SIZE)
+        if len(payload) > ROW_SIZE:
+            raise ValueError(f"Запись длиннее {ROW_SIZE} символов: {row!r}")
+        with open(path, "r+", encoding="utf-8") as f:
+            f.seek(line_number * STRIDE)
+            f.write(payload + "\n")
+
+    def _parse_car(self, raw: str) -> Car:
+        fields = raw.rstrip().split(";")   # rstrip обязателен: срезает набивку до 500 символов
+        return Car(
+            vin=fields[0],
+            model=int(fields[1]),
+            price=Decimal(fields[2]),
+            date_start=datetime.fromisoformat(fields[3]),
+            status=CarStatus(fields[4]),
+        )
+
+    def _format_car(self, car: Car) -> str:
+        return ";".join([
+            car.vin,
+            str(car.model),
+            self._format_price(car.price),
+            car.date_start.isoformat(),
+            str(car.status),
+        ])
+
     # Задание 1. Сохранение автомобилей и моделей
+
     def add_model(self, model: Model) -> Model:
         row = ";".join([str(model.id), model.name, model.brand])
         line_number = self._next_line_number(self.models_path)
         with open(self.models_path, "a", encoding="utf-8") as f:
             f.write(row.ljust(ROW_SIZE) + "\n")
-        self._append_index(self.models_index, self.models_index_path, str(model.id), line_number)
+        self._append_index(self.models_index,
+                           self.models_index_path, str(model.id), line_number)
         return model
 
     # Задание 1. Сохранение автомобилей и моделей
@@ -85,14 +130,42 @@ class CarService:
         line_number = self._next_line_number(self.cars_path)
         with open(self.cars_path, "a", encoding="utf-8") as f:
             f.write(row.ljust(ROW_SIZE) + "\n")
-        self._append_index(self.cars_index, self.cars_index_path, car.vin, line_number)
+        self._append_index(
+            self.cars_index, self.cars_index_path, car.vin, line_number)
         return car
 
     # Задание 2. Сохранение продаж.
     def sell_car(self, sale: Sale) -> Car:
-        raise NotImplementedError
+        # Шаг 0. Проверяем, что машина существует (по индексу в памяти).
+        if sale.car_vin not in self.cars_index:
+            raise ValueError(f"Автомобиль с VIN {sale.car_vin!r} не найден")
+        car_line_number = self.cars_index[sale.car_vin]
+
+        # Шаг 2. Читаем машину из cars.txt по номеру строки из индекса.
+        car = self._parse_car(self._read_row(self.cars_path, car_line_number))
+
+        # Шаг 1. Записываем продажу в sales.txt и sales_index.txt.
+        sale_row = ";".join([
+            sale.sales_number,
+            sale.car_vin,
+            self._format_price(sale.cost),
+            sale.sales_date.isoformat(),
+        ])
+        sale_line_number = self._next_line_number(self.sales_path)
+        with open(self.sales_path, "a", encoding="utf-8") as f:
+            f.write(sale_row.ljust(ROW_SIZE) + "\n")
+        self._append_index(self.sales_index, self.sales_index_path,
+                           sale.sales_number, sale_line_number)
+
+        # Шаг 3. Меняем статус на sold.
+        car.status = CarStatus.sold
+
+        # Шаг 4. Перезаписываем строку машины в cars.txt на той же позиции.
+        self._write_row_at(self.cars_path, car_line_number, self._format_car(car))
+        return car
 
     # Задание 3. Доступные к продаже
+
     def get_cars(self, status: CarStatus) -> list[Car]:
         raise NotImplementedError
 
