@@ -66,11 +66,27 @@ class CarService:
     
     # Задание 1. Сохранение автомобилей и моделей
     def add_model(self, model: Model) -> Model:
-        raise NotImplementedError
+        row = ";".join([str(model.id), model.name, model.brand])
+        line_number = self._next_line_number(self.models_path)
+        with open(self.models_path, "a", encoding="utf-8") as f:
+            f.write(row.ljust(ROW_SIZE) + "\n")
+        self._append_index(self.models_index, self.models_index_path, str(model.id), line_number)
+        return model
 
     # Задание 1. Сохранение автомобилей и моделей
     def add_car(self, car: Car) -> Car:
-        raise NotImplementedError
+        row = ";".join([
+            car.vin,
+            str(car.model),
+            self._format_price(car.price),
+            car.date_start.isoformat(),
+            str(car.status),
+        ])
+        line_number = self._next_line_number(self.cars_path)
+        with open(self.cars_path, "a", encoding="utf-8") as f:
+            f.write(row.ljust(ROW_SIZE) + "\n")
+        self._append_index(self.cars_index, self.cars_index_path, car.vin, line_number)
+        return car
 
     # Задание 2. Сохранение продаж.
     def sell_car(self, sale: Sale) -> Car:
