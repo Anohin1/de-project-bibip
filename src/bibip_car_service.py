@@ -271,8 +271,62 @@ class CarService:
 
     # Задание 6. Удаление продажи
     def revert_sale(self, sales_number: str) -> Car:
-        raise NotImplementedError
+        # Шаг 1. Находим продажу по ключу через индекс.
+        if sales_number not in self.sales_index:
+            raise ValueError(f"Продажа {sales_number!r} не найдена")
+        sale_line_number = self.sales_index[sales_number]
+        sale = self._parse_sale(self._read_row(self.sales_path, sale_line_number))
+
+        # Шаг 2. Читаем машину и возвращаем ей статус available.
+        car_line_number = self.cars_index[sale.car_vin]
+        car = self._parse_car(self._read_row(self.cars_path, car_line_number))
+        car.status = CarStatus.available
+        self._write_row_at(self.cars_path, car_line_number, self._format_car(car))
+
+        # Шаг 3. Отменяем продажу: затираем её пробелами на месте.
+        self._write_row_at(self.sales_path, sale_line_number, "")
+
+        # Шаг 4. Убираем ключ из индекса продаж и сохраняем sales_index.
+        del self.sales_index[sales_number]
+        self._save_index(self.sales_index_path, self.sales_index)
+        return car
 
     # Задание 7. Самые продаваемые модели
     def top_models_by_sales(self) -> list[ModelSaleStats]:
-        raise NotImplementedError
+        # Шаг 1. Словарь: id модели -> [количество продаж, суммарная стоимость продаж].
+        stats: dict[int, list] = {}
+
+        # Шаг 2-3. Построчно читаем sales.txt и инкрементируем счётчики.
+        for _, line in self._iter_rows(self.sales_path):
+            if not line.strip():
+                continue  # отменённые (затёртые) продажи пропускаем
+            sale = self._parse_sale(line)
+            car = self._parse_car(
+                self._read_row(self.cars_path, self.cars_index[sale.car_vin])
+            )
+            if car.model not in stats:
+                stats[car.model] = [0, Decimal("0")]
+            stats[car.model][0] += 1
+            stats[car.model][1] += sale.cost
+
+        # Шаг 4. Сортировка: по количеству убыв., при равенстве — по цене убыв.
+        ranked = sorted(
+            stats.items(),
+            key=lambda item: (-item[1][0], -item[1][1]),
+        )
+
+        # Шаг 5. Берём первые 3.
+        top = ranked[:3]
+
+        # Шаг 6. Для каждой модели читаем справочник: индекс -> models.txt.
+        result: list[ModelSaleStats] = []
+        for model_id, (count, _) in top:
+            model = self._parse_model(
+                self._read_row(self.models_path, self.models_index[str(model_id)])
+            )
+            result.append(ModelSaleStats(
+                car_model_name=model.name,
+                brand=model.brand,
+                sales_number=count,
+            ))
+        return result
